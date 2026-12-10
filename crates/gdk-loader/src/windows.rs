@@ -87,15 +87,23 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     // The title's DLLs' 256-bit stores split too, each from its own list
     // (`MACBOX_PATCH_WIDE_DIR/<first 16 hex digits of the image's hash>.txt`,
     // made with `cargo xtask wide-stores`); the executable's comes from
-    // `MACBOX_PATCH_WIDE` (`apps/gdk-run/src/run.rs`).
-    if loaded.info.is_dll()
-        && let Some(dir) = std::env::var_os("MACBOX_PATCH_WIDE_DIR").filter(|v| !v.is_empty())
-    {
+    // `MACBOX_PATCH_WIDE` (`apps/gdk-run/src/run.rs`). Without the variable
+    // the lists are read from `wide-sites/` beside the cached images.
+    if loaded.info.is_dll() {
         let hex = prepared.original_hash.to_hex();
-        let list = Path::new(&dir).join(format!("{}.txt", &hex.as_str()[..16]));
-        if list.is_file() {
+        let sites = std::env::var_os("MACBOX_PATCH_WIDE_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| dir.parent().map(|root| root.join("wide-sites")));
+        let list = sites.map(|sites| sites.join(format!("{}.txt", &hex.as_str()[..16])));
+        if let Some(list) = list.filter(|list| list.is_file()) {
             let (n, refused) = crate::wide::patch(loaded.base() as u64, &list);
-            tracing::info!(image = %loaded.path.display(), n, refused, "wide stores of a title DLL split");
+            tracing::info!(
+                image = %loaded.path.display(),
+                n,
+                refused,
+                "wide stores of a title DLL split"
+            );
         }
     }
     tracing::info!(

@@ -48,6 +48,8 @@ This builds `target/metal/x86_64-unix/macbox_metal.so` and `target/metal/x86_64-
 | `MACBOX_DATA_DIR=<dir>` | Override persistent save-data directory (must be outside this repository) |
 | `MACBOX_FAULT_TRACKING=0\|1` | Write-watch page tracking (`tools/macos/run.sh` defaults to `1` on macOS 27+ and `0` on macOS 26.x, where Rosetta cannot resume cross-page 32-byte AVX stores) |
 | `MACBOX_NMT_PAGES=<rules>` | Fewer guarded pages via staged copy tracking: `count`, `copies`, `views`, `heaps` (picture risk), or `1` = `count,copies,views`. `tools/macos/run.sh` defaults to `1` with fault tracking on (macOS 27+) and the Metal backend; `0`/`off` guards everything as before |
+| `MACBOX_PATCH_WIDE=<file>` | The executable's 256-bit store list (`cargo xtask wide-stores` makes it). Without it, `<cache>/wide-sites/<first 16 hex of the build's hash>.txt` is used when it exists |
+| `MACBOX_PATCH_WIDE_DIR=<dir>` | The title's own DLLs' 256-bit store lists (`<dir>/<first 16 hex of an image's hash>.txt`). Without it, `<cache>/wide-sites/` is used |
 | `MACBOX_FIDELITYFX_SPATIAL=0` | Disable the native MetalFX stand-in and run the title's own FidelityFX binaries (`DeserializeComputePipelineStateX` currently returns `E_NOTIMPL`; use `MACBOX_FIDELITYFX_METALFX` to choose the upscaler mode) |
 | `MACBOX_FIDELITYFX_METALFX=temporal\|spatial\|bilinear` | Select the MetalFX upscaler backend (`temporal` default: `MTLFXTemporalScaler` with Halton jitter; `spatial`: `MTLFXSpatialScaler`; `bilinear`: compute fallback). Temporal needs Wine's loader to have a valid code signature, which `setup.sh` gives it. Without one the bridge uses the spatial scaler and says why, but the title still jitters its frames for temporal, so the image shimmers until `./setup.sh` is run or `spatial` is set |
 | `MACBOX_METALFX_SHARPNESS=<0..1>` | Optional perceptual RCAS post-upscale sharpening strength (default `0`, or title-requested sharpness when non-zero) |
@@ -78,6 +80,28 @@ This builds `target/metal/x86_64-unix/macbox_metal.so` and `target/metal/x86_64-
 | `MACBOX_KEYS=<spec>` | Timed key presses (`<sec>:<Key>[:<hold_sec>],...`, e.g. `16:Enter:0.4`) |
 | `MACBOX_LOG=<level>` | Log verbosity (`warn`, `info`, `debug`) |
 | `MACBOX_DIAGNOSTICS=1` | Build `tools/macos/run.sh` with the `diagnostics` Cargo feature |
+
+## 256-bit Stores Under Rosetta
+
+Rosetta 2 cannot resume a 256-bit store that faults in its second page: it aborts the process with
+`unexpectedly need to EmulateForward on a synchronous exception` before any exception handler runs,
+so fault tracking (`MACBOX_FAULT_TRACKING=1`) cannot keep page guards over memory the title writes
+with such stores. Masked stores (`vpmaskmov*`, `vmovdqu` masks) are patched to plain stores
+automatically; plain stores (`vmovups`, `vmovupd`, `vmovdqu`, `vmovntps`, `vmovntdq`) are far more
+common, so their sites are split from a list made offline.
+
+Make a list per cached image with `llvm-objdump` on `PATH`, after at least one run has written the
+cached images (the site list's name is the cached image's hash, the file name after
+`macbox-image-`):
+
+```bash
+cargo xtask wide-stores <cache>/images/macbox-image-<hash>.dll > <cache>/wide-sites/<hash>.txt
+```
+
+The executable's list is taken from `MACBOX_PATCH_WIDE`, each title DLL's from
+`MACBOX_PATCH_WIDE_DIR`; when either is unset, `<cache>/wide-sites/` is used instead. Sites with no
+room for a jump are left whole; `wide::patch` reports the counts. With fault tracking off
+(`MACBOX_FAULT_TRACKING=0`, the `run.sh` default below macOS 27) no list is needed.
 
 ## Controllers
 

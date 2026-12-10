@@ -25,6 +25,26 @@ fn check_cpu_features_with(has_avx2: bool, skip_env: Option<&str>) -> Result<()>
     );
 }
 
+/// The exe's 256-bit store list: `MACBOX_PATCH_WIDE` names one, and without
+/// it a list generated beside the cached images is used
+/// (`wide-sites/<first 16 hex digits of the build's hash>.txt`, from
+/// `cargo xtask wide-stores`).
+#[cfg(any(windows, test))]
+fn wide_list(
+    named: Option<std::ffi::OsString>,
+    images: &Path,
+    hash: &str,
+) -> Option<std::path::PathBuf> {
+    if let Some(named) = named.filter(|v| !v.is_empty() && *v != "0") {
+        return Some(std::path::PathBuf::from(named));
+    }
+    let beside = images
+        .parent()?
+        .join("wide-sites")
+        .join(format!("{}.txt", hash.get(..16).unwrap_or(hash)));
+    beside.is_file().then_some(beside)
+}
+
 /// Pre-flight check before executing title code: Xbox Series binaries are
 /// compiled for Zen 2 and require AVX2.
 #[cfg(windows)]
@@ -152,13 +172,20 @@ pub fn run(
     }
     // Optional 256-bit store splitting from an offline RVA list
     // (`cargo xtask wide-stores`): Rosetta cannot resume a 256-bit store
-    // that faults in its second page.
+    // that faults in its second page. `MACBOX_PATCH_WIDE` names the list,
+    // else one generated beside the cached images is picked up
+    // (`wide-sites/<first 16 hex of the build's hash>.txt`).
     #[cfg(windows)]
-    if let Some(list) = std::env::var_os("MACBOX_PATCH_WIDE").filter(|v| !v.is_empty() && v != "0")
     {
-        let (n, refused) =
-            gdk_loader::wide::patch(image.base() as u64, std::path::Path::new(&list));
-        println!("wide stores    {n} split into 128-bit halves ({refused} refused)");
+        let list = wide_list(std::env::var_os("MACBOX_PATCH_WIDE"), &images, &hash);
+        if let Some(list) = list {
+            let (n, refused) = gdk_loader::wide::patch(image.base() as u64, &list);
+            println!("wide stores    {n} split into 128-bit halves ({refused} refused)");
+        } else if needs_patch {
+            println!(
+                "wide stores    left whole; Rosetta can abort on one (make a list with `cargo xtask wide-stores`)"
+            );
+        }
     }
     let resolver = HleResolver::new(if strict {
         HostPolicy::none()
@@ -613,6 +640,79 @@ mod cpu_check_tests {
     #[test]
     fn skip_env_var_bypasses_missing_avx2() {
         assert!(check_cpu_features_with(false, Some("1")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod wide_list_tests {
+    use super::wide_list;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    /// A cache root with its `images/` made, unique per test process.
+    fn scratch(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("gdk-run-wide-list-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("images")).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_list_macbox_patch_wide_names_wins() {
+        let root = scratch("named");
+        assert_eq!(
+            wide_list(
+                Some("mine.txt".into()),
+                &root.join("images"),
+                "0123456789abcdef0123"
+            ),
+            Some(PathBuf::from("mine.txt"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_empty_or_zero_name_falls_back_to_the_cache() {
+        let root = scratch("fallback");
+        let beside = root.join("wide-sites");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(beside.join("0123456789abcdef.txt"), "").unwrap();
+        for empty in ["", "0"] {
+            let named: Option<OsString> = Some(empty.into());
+            assert_eq!(
+                wide_list(named, &root.join("images"), "0123456789abcdef0123"),
+                Some(beside.join("0123456789abcdef.txt"))
+            );
+        }
+        assert_eq!(
+            wide_list(None, &root.join("images"), "0123456789abcdef0123"),
+            Some(beside.join("0123456789abcdef.txt"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_beside_list_is_none() {
+        let root = scratch("missing");
+        assert_eq!(
+            wide_list(None, &root.join("images"), "0123456789abcdef0123"),
+            None
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_build_hash_shortens_to_sixteen_hex_digits() {
+        let root = scratch("sixteen");
+        let beside = root.join("wide-sites");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(beside.join("0123456789abcdef.txt"), "").unwrap();
+        assert_eq!(
+            wide_list(None, &root.join("images"), "0123456789abcdef"),
+            Some(beside.join("0123456789abcdef.txt"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
